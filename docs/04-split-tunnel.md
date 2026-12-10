@@ -34,6 +34,16 @@ sh /var/config/awg/route.sh
 
 ## Список RU-сетей
 
+В репозитории списка нет — он генерируемый (13 тысяч строк) и обновляется ежедневно.
+Берите готовый:
+
+- **[`amnezia-ip.json`](https://github.com/lib4u/amnezia-tunneling-ru/releases/download/latest/amnezia-ip.json)**
+  из проекта [`lib4u/amnezia-tunneling-ru`](https://github.com/lib4u/amnezia-tunneling-ru) —
+  ~12 800 CIDR всего RU-сегмента, обновляется автоматически из `v2fly/geoip` (это тот
+  формат, из которого делался рабочий список на роутере);
+- `https://antifilter.download/list/summru.lst` — простой список CIDR, удобен для
+  автозагрузки прямо на роутере (`ru_update.sh`, в cron).
+
 ```sh
 sh /var/config/awg/ru_update.sh      # раз в неделю, из cron
 ```
@@ -49,6 +59,8 @@ add ru_ips 31.13.144.0/21
 ```
 
 Скрипт принимает и «голый» список CIDR (по одному в строке) — сам определит.
+Если у вас есть `amnezia-ip.json`, конвертируйте его на ПК в список CIDR и
+положите как `ru_ips.txt`.
 
 ## Проверка
 

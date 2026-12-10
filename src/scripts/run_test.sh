@@ -31,8 +31,8 @@ GOMAXPROCS=1 LOG_LEVEL=verbose WG_PROCESS_FOREGROUND=1 \
     "$AWGDIR/awg" -f awg0 >>"$LOG" 2>&1 &
 
 i=0
-while [ $i -lt 20 ] && [ ! -S /var/run/amneziawg/awg0.sock ]; do
-    sleep 0.5; i=$((i+1))
+while [ $i -lt 10 ] && [ ! -S /var/run/amneziawg/awg0.sock ]; do
+    sleep 1; i=$((i+1))
 done
 
 "$AWGDIR/awgctl" setconf awg0 "$CONF" >>"$LOG" 2>&1 && \

@@ -2,7 +2,12 @@
 # ============================================================================
 # ru_update.sh — обновление списка российских подсетей (для split-tunnel).
 # Ставить в cron раз в неделю:  0 4 * * 1 sh /var/config/awg/ru_update.sh
-# Скачивает суммарный список RU IPv4, заменяет ru_ips.txt, перезагружает ipset.
+#
+# Источники:
+#   1) antifilter summru.lst — простой список CIDR (используется по умолчанию)
+#   2) amnezia-ip.json из https://github.com/lib4u/amnezia-tunneling-ru
+#      (более полный, но JSON — парсить на ПК, на роутере нет jq)
+# Скачивает список, приводит к restore-формату, перезагружает ipset.
 # ============================================================================
 AWGDIR="/var/config/awg"
 TMP="$AWGDIR/ru_ips.new"
@@ -25,7 +30,7 @@ fetch() {
 fetch "$URL1" || fetch "$URL2"
 
 if [ -s "$TMP" ] && grep -q '\.' "$TMP"; then
-    # приводим к restore-формату ipset
+    # привести к restore-формату ipset
     sed -n 's/^[[:space:]]*\([0-9][0-9./]*\)[[:space:]]*$/add ru_ips \1/p; s/^add ru_ips /add ru_ips /p' \
         "$TMP" > "$CUR.new"
     mv "$CUR.new" "$CUR"
