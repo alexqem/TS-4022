@@ -17,7 +17,8 @@ param(
     [string]$Action = 'install',
     [string]$RouterIP = '192.168.0.1',
     [string]$TelnetUser = 'superadmin',
-    [string]$Password = 'ПОМЕНЯЙ-МЕНЯЯ',   # пароль superadmin (или admin) от веб-морды
+    [string]$Password = 'ПОМЕНЯЙ-МЕНЯЯ',   # пароль суперпользователя роутера (у каждого свой)
+    [string]$ToggleKey = '',               # ключ URL-тумблера; пусто = сгенерировать/переиспользовать
     [switch]$AutoStart
 )
 
@@ -26,7 +27,8 @@ $ErrorActionPreference = 'Stop'
 
 $Root      = $PSScriptRoot
 $BinDir    = Join-Path $Root 'bin'
-$ScriptDir = Join-Path $Root 'src\scripts'
+$ScriptDir = Join-Path $Root 'sh'
+if (-not (Test-Path $ScriptDir)) { $ScriptDir = Join-Path $Root 'src\scripts' }
 $WanIf     = 'br0'
 
 # ----------------------------------------------------------------------------
@@ -276,21 +278,40 @@ function Update-RuList {
         Write-Host "ru_ips.txt свежий (<24ч) — пропускаю скачивание"
         return
     }
-    Write-Host "Скачиваю список RU-подсетей (lib4u/amnezia-tunneling-ru)..."
+    Write-Host "Скачиваю список RU-подсетей..."
     $lines = $null
-    try {
-        $j = Invoke-RestMethod -Uri 'https://github.com/lib4u/amnezia-tunneling-ru/releases/download/latest/amnezia-ip.json' -TimeoutSec 120
-        $lines = @($j | ForEach-Object { 'add ru_ips ' + $_.hostname })
-        Write-Host ("  amnezia-ip.json: {0} подсетей" -f $lines.Count)
-    } catch {
-        Write-Host "  amnezia-ip.json не скачался ($($_.Exception.Message)) — пробую antifilter"
+    $sources = @(
+        @{ u = 'https://raw.githubusercontent.com/lib4u/amnezia-tunneling-ru/main/amnezia-ip.json'; k = 'json' },
+        @{ u = 'https://github.com/lib4u/amnezia-tunneling-ru/releases/download/latest/amnezia-ip.json'; k = 'json' },
+        @{ u = 'https://antifilter.download/list/summru.lst'; k = 'cidr' },
+        @{ u = 'https://community.antifilter.download/list/summru.lst'; k = 'cidr' }
+    )
+    foreach ($s in $sources) {
+        try {
+            $d = Invoke-WebRequest -Uri $s.u -TimeoutSec 90 -UseBasicParsing
+            if ($s.k -eq 'json') {
+                $j = $d.Content | ConvertFrom-Json
+                $lines = @($j | ForEach-Object { 'add ru_ips ' + $_.hostname })
+            } else {
+                $lines = @($d.Content -split "\r?\n" |
+                    Where-Object { $_ -match '^\s*\d+\.\d+\.\d+\.\d+/\d+\s*$' } |
+                    ForEach-Object { 'add ru_ips ' + $_.Trim() })
+            }
+            if ($lines.Count -ge 100) { Write-Host ("  {0}: {1} подсетей" -f $s.u, $lines.Count); break }
+            $lines = $null
+        } catch {
+            Write-Host ("  источник недоступен: {0} ({1})" -f $s.u, $_.Exception.Message)
+        }
     }
     if (-not $lines) {
-        $l = Invoke-RestMethod -Uri 'https://antifilter.download/list/summru.lst' -TimeoutSec 60
-        $lines = @($l -split "\r?\n" | Where-Object { $_ -match '^\s*\d+\.\d+\.\d+\.\d+/\d+\s*$' } | ForEach-Object { 'add ru_ips ' + $_.Trim() })
-        Write-Host ("  summru.lst: {0} подсетей" -f $lines.Count)
+        $bundle = Join-Path $Root 'ru_ips.bundle.txt'
+        if (Test-Path $bundle) {
+            Write-Host "Все источники недоступны — использую встроенную копию ru_ips.bundle.txt"
+            Copy-Item $bundle $OutFile -Force
+            return
+        }
+        throw "Ни один источник RU-списка не скачался"
     }
-    if ($lines.Count -lt 100) { throw "Список RU-сетей подозрительно короткий — не пишу его" }
     [System.IO.File]::WriteAllText($OutFile, (($lines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
 }
 
@@ -323,10 +344,11 @@ function Invoke-Off {
 
 function Invoke-Install {
     # --- файлы на месте? ---
+    $rel = 'src\scripts'
+    if (Test-Path (Join-Path $Root 'sh')) { $rel = 'sh' }
     foreach ($f in @('bin\tun.ko', 'bin\awg', 'bin\awgctl',
-                     'src\scripts\route.sh', 'src\scripts\start_awg.sh',
-                     'src\scripts\stop_awg.sh', 'src\scripts\run_test.sh',
-                     'src\scripts\split_reload.sh', 'src\scripts\ru_update.sh')) {
+                     "$rel\route.sh", "$rel\start_awg.sh",
+                     "$rel\stop_awg.sh", "$rel\run_test.sh", "$rel\watchdog.sh")) {
         if (-not (Test-Path (Join-Path $Root $f))) { throw "Нет файла $f — скачайте архив репозитория целиком" }
     }
 
@@ -386,6 +408,16 @@ function Invoke-Install {
     }
     Write-Host "Туннель: адрес $tunAddr, подсеть пира $vpnNet"
 
+    # --- ключ URL-тумблера: переиспользуем существующий, иначе генерируем ---
+    $oldKey = (Invoke-Telnet "cat /var/config/awg/toggle.key 2>/dev/null" 20).Trim()
+    if ($oldKey -match '^[0-9a-fA-F]{8,32}$') {
+        $ToggleKey = $oldKey
+        Write-Host "Ключ тумблера на роутере уже есть — сохраняю его"
+    } elseif (-not $ToggleKey) {
+        $ToggleKey = -join ((1..16) | ForEach-Object { '{0:x}' -f (Get-Random -Maximum 16) })
+        Write-Host "Ключ тумблера сгенерирован: $ToggleKey"
+    }
+
     # --- заливка на роутер ---
     # staging: TFTP-сервер отдаёт файлы из плоской папки (имя на роутере = имя файла)
     $Stage = Join-Path $Root '.tftp'
@@ -395,6 +427,8 @@ function Invoke-Install {
     # tun_addr: адрес + подсеть (route.sh читает его)
     $tunAddrFile = Join-Path $Stage 'tun_addr'
     [System.IO.File]::WriteAllText($tunAddrFile, "TUN_ADDR=$tunAddr`nVPN_NET=$vpnNet`n", (New-Object System.Text.UTF8Encoding($false)))
+    $toggleKeyFile = Join-Path $Root 'toggle.key.gen'
+    [System.IO.File]::WriteAllText($toggleKeyFile, "$ToggleKey`n", (New-Object System.Text.UTF8Encoding($false)))
 
     $uploadList = @(
         @{ L = (Join-Path $BinDir 'tun.ko'); R = 'tun.ko' },
@@ -405,10 +439,18 @@ function Invoke-Install {
         @{ L = (Join-Path $ScriptDir 'start_awg.sh'); R = 'start_awg.sh' },
         @{ L = (Join-Path $ScriptDir 'stop_awg.sh'); R = 'stop_awg.sh' },
         @{ L = (Join-Path $ScriptDir 'run_test.sh'); R = 'run_test.sh' },
+        @{ L = (Join-Path $ScriptDir 'watchdog.sh'); R = 'watchdog.sh' },
         @{ L = (Join-Path $ScriptDir 'split_reload.sh'); R = 'split_reload.sh' },
         @{ L = (Join-Path $ScriptDir 'ru_update.sh'); R = 'ru_update.sh' },
-        @{ L = $ruFile; R = 'ru_ips.txt' }
+        @{ L = $ruFile; R = 'ru_ips.txt' },
+        @{ L = $toggleKeyFile; R = 'toggle.key' }
     )
+    # опциональные файлы (если собраны/созданы)
+    $opt = @(
+        @{ L = (Join-Path $BinDir 'toggle88'); R = 'toggle88' },
+        @{ L = (Join-Path $Root 'custom_ru.txt'); R = 'custom_ru.txt' }
+    )
+    foreach ($o in $opt) { if (Test-Path $o.L) { $uploadList += $o } }
     foreach ($u in $uploadList) { Copy-Item $u.L (Join-Path $Stage $u.R) -Force }
 
     $PCIP = Get-LocalIP
@@ -424,9 +466,10 @@ function Invoke-Install {
     } finally {
         Stop-TftpServer
         Remove-Item $Stage -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item $toggleKeyFile -Force -ErrorAction SilentlyContinue
     }
 
-    Invoke-Telnet "cd /var/config/awg && chmod +x *.sh awg awgctl && ls -la" 30 | ForEach-Object { }
+    Invoke-Telnet "cd /var/config/awg && chmod +x *.sh awg awgctl toggle88 2>/dev/null" 30 | ForEach-Object { }
 
     # --- запуск ---
     Write-Host "`nЗапускаю туннель..."
@@ -434,6 +477,16 @@ function Invoke-Install {
     $hs = Invoke-Telnet "/var/config/awg/awgctl show awg0 2>&1 | grep -i handshake" 30
     if ($hs) { Write-Host "`nhandshake: $($hs -join ' ')" }
     $addr = Invoke-Telnet "ifconfig awg0 2>&1 | grep -c 'inet addr'" 20
+
+    # --- тумблер на :88 (если бинарь на месте) ---
+    if (Test-Path (Join-Path $BinDir 'toggle88')) {
+        Invoke-Telnet "/var/config/awg/toggle88 >/dev/null 2>&1 & sleep 1; pidof toggle88 >/dev/null && echo toggle-running || echo toggle-dead" 30 | Out-Null
+        Write-Host ""
+        Write-Host "URL-тумблер (работает из любого браузера в вашей сети, в т.ч. с MacBook):"
+        Write-Host "  ВКЛ:     http://$RouterIP`:88/cgi-bin/turn?turn=1&k=$ToggleKey"
+        Write-Host "  ВЫКЛ:    http://$RouterIP`:88/cgi-bin/turn?turn=0&k=$ToggleKey"
+        Write-Host "  СТАТУС:  http://$RouterIP`:88/cgi-bin/turn?turn=s&k=$ToggleKey"
+    }
 
     if ($addr -gt 0) {
         if ($AutoStart) {
@@ -444,7 +497,7 @@ function Invoke-Install {
             Write-Host "  .\install.ps1 -Action install -AutoStart"
         }
         Write-Host "`nГОТОВО. Проверка: https://2ip.ru должен показывать IP вашего VPN-сервера."
-        Write-Host "Выключить: .\install.ps1 -Action off"
+        Write-Host "Выключить: .\install.ps1 -Action off  (или URL ВЫКЛ выше)"
     } else {
         Write-Host "ВНИМАНИЕ: awg0 без адреса. Смотрите лог: /var/config/awg/awg.log"
     }
