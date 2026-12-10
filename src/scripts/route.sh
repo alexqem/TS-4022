@@ -46,9 +46,10 @@ iptables -t mangle -F AWG_SPLIT 2>/dev/null
 iptables -t mangle -X AWG_SPLIT 2>/dev/null
 
 # --- 4. ipset со списком RU-сетей ---
-# NB: у ipset v7.5 «restore» при существующем наборе даёт ошибку «already exists»,
-# поэтому набор уничтожаем и строим заново.
+# NB: у ipset v7.5 «restore» не создаёт набор сам — сначала создаём его
+# (-exist нужен именно ПЕРЕД командой), затем загружаем список.
 ipset destroy "$SET" 2>/dev/null
+ipset -exist create "$SET" hash:net family inet maxelem 262144
 if grep -q "^add $SET" "$RU_FILE" 2>/dev/null; then
     ipset -exist restore < "$RU_FILE"
 else
@@ -59,6 +60,17 @@ else
     done < "$RU_FILE"
 fi
 echo "ipset $SET: $(ipset list "$SET" 2>/dev/null | grep -c '^[0-9]*\.') сетей"
+
+# --- 4b. пользовательские исключения: custom_ru.txt (одна CIDR-сеть в строке) ---
+# переживает пересоздание основного списка (ru_update.sh / install.ps1)
+if [ -s "$AWGDIR/custom_ru.txt" ]; then
+    n=0
+    while read -r net; do
+        case "$net" in ''|\#*) continue;; esac
+        ipset add "$SET" "$net" -exist 2>/dev/null && n=$((n+1))
+    done < "$AWGDIR/custom_ru.txt"
+    echo "custom_ru.txt: добавлено $n сетей"
+fi
 
 # --- 5. mangle: пометить всё, что не RU, и не уходит в сам туннель ---
 iptables -t mangle -N AWG_SPLIT 2>/dev/null
