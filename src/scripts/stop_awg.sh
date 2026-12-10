@@ -7,6 +7,9 @@ AWGDIR="/var/config/awg"
 WAN_IF="${WAN_IF:-br0}"
 DNS_VIA_TUNNEL="${DNS_VIA_TUNNEL:-8.8.8.8 9.9.9.9 8.8.4.4}"
 
+# 0. флаг «выключено вручную» — watchdog не должен мешать
+echo 1 > "$AWGDIR/vpn.off"
+
 # 1. демон (busybox может не иметь killall)
 for p in $(pidof awg 2>/dev/null); do kill "$p" 2>/dev/null; done
 sleep 1

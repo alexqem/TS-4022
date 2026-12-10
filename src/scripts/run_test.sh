@@ -27,7 +27,9 @@ chmod 600 /dev/net/tun
 
 mkdir -p /var/run/amneziawg
 rm -f /var/run/amneziawg/awg0.sock
-GOMAXPROCS=1 LOG_LEVEL=verbose WG_PROCESS_FOREGROUND=1 \
+# Ограничение памяти Go-рунтима (иначе OOM-killer убивает awg, см. docs/06)
+GOMAXPROCS=1 GOGC=40 GOMEMLIMIT=48MiB GODEBUG=madvdontneed=1 \
+LOG_LEVEL=verbose WG_PROCESS_FOREGROUND=1 \
     "$AWGDIR/awg" -f awg0 >>"$LOG" 2>&1 &
 
 i=0
@@ -40,5 +42,9 @@ done
 
 # 4. IP + маршруты + NAT + сплит
 [ -f "$AWGDIR/route.sh" ] && sh "$AWGDIR/route.sh" >>"$LOG" 2>&1
+
+# 5. watchdog (автоподъём демона) и HTTP-тумблер на :88 (если установлен)
+sh "$AWGDIR/watchdog.sh" >/dev/null 2>&1 &
+[ -x "$AWGDIR/toggle88" ] && "$AWGDIR/toggle88" >/dev/null 2>&1 &
 
 exit 0

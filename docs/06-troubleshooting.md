@@ -23,6 +23,8 @@ telnet/HTTP (TCP-соединение принимается, ответа не�
 | LAN не ходит в VPN, а роутер ходит | правила висят на неверном мосту | `iwconfig`/`brctl show` → задать `WAN_IF` |
 | RU-сайты не открываются | пустой/битый `ru_ips.txt` | `ipset list ru_ips \| head`, `ru_update.sh` |
 | `Illegal instruction` (exit 132) у C-бинаря | hard-float код / hard-float `libgcc` | `02-build.md` → патч 04 + проверка `objdump` |
+| **демон `awg` умирает через часы работы** | **OOM-killer**: RSS растёт до ~72 МБ, при 114 МБ RAM ядро убивает демона (в kmsg: `cwmpClient invoked oom-killer`) | `GOMEMLIMIT=48MiB GOGC=40 GODEBUG=madvdontneed=1` в start_awg.sh + `watchdog.sh` поднимает демона за ≤1 мин |
+| VPN пропал, а роутер не ребутился, LAN не ходит в VPN | демон мёртв, а правила mangle/rule остались → чёрная дыра | watchdog сам поднимет; срочно: `start_awg.sh` или URL `?turn=1` |
 | `Segmentation fault` у «правильного» бинаря | файл порчен при передаче (HTTP без Range, tftp netascii) | перелить TFTP `binary`, сверить md5 |
 | `timeout: applet not found` | в busybox 1.22.1 нет `timeout` | самоубийство subshell: `( sleep 10; kill $$ ) &` |
 | `dmesg: applet not found` | нет `dmesg` | `cat /dev/kmsg` (с таймером) или `/var/config/syslogd.txt` |
