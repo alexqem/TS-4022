@@ -1,0 +1,12 @@
+diff --git a/include/linux/skbuff.h b/include/linux/skbuff.h
+index da450b79e..f39e4e2f8 100755
+--- a/include/linux/skbuff.h
++++ b/include/linux/skbuff.h
+@@ -786,6 +786,7 @@ struct sk_buff {
+ #endif
+ #endif
+ 
++	__u8			__rtk_pad[128];
+ 	__u32 			__private_header_end[0];
+ 	/* ===Realtek private fields End===*/
+ 

@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.patch text eol=lf
+*.sh text eol=lf
+*.md text eol=lf
+*.config text eol=lf
+*.ko binary
+*.bin binary

@@ -1,0 +1,11 @@
+diff --git a/net/wireless/Kconfig b/net/wireless/Kconfig
+index da72ed32f..23cd836f8 100644
+--- a/net/wireless/Kconfig
++++ b/net/wireless/Kconfig
+@@ -1,5 +1,5 @@
+ config WIRELESS_EXT
+-	bool
++	def_bool y
+ 
+ config WEXT_CORE
+ 	def_bool y

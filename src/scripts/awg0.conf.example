@@ -1,0 +1,31 @@
+# awg0.conf — шаблон для /var/config/awg/awg0.conf
+# Заполняется данными своего AmneziaWG-сервера (Amnezia: «Показать конфиг»).
+# Endpoint лучше IP-адресом: резолв DNS на этом роутере ненадёжен.
+# Address используется только скриптом route.sh (setconf его не применяет).
+
+[Interface]
+PrivateKey = <PrivateKey клиента>
+ListenPort = 51820
+Address = 10.8.0.2/32
+MTU = 1420
+
+# --- обфускация AmneziaWG: у новых серверов Jc/Jmin/Jmax/S1/S2/H1..H4 ---
+Jc = 4
+Jmin = 40
+Jmax = 70
+S1 = 15
+S2 = 100
+H1 = 1
+H2 = 2
+H3 = 3
+H4 = 4
+
+# у старых серверов вместо этого используется I1..I5 — значения берутся из конфига,
+# выданного сервером, и должны совпадать буквально
+
+[Peer]
+PublicKey = <PublicKey сервера>
+PresharedKey = <PresharedKey, если есть>
+AllowedIPs = 0.0.0.0/0
+Endpoint = <IP сервера>:<порт>
+PersistentKeepalive = 25
