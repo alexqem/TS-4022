@@ -18,7 +18,6 @@ param(
     [string]$RouterIP = '192.168.0.1',
     [string]$TelnetUser = 'superadmin',
     [string]$Password = 'ПОМЕНЯЙ-МЕНЯЯ',   # пароль суперпользователя роутера (у каждого свой)
-    [string]$ToggleKey = '',               # ключ URL-тумблера; пусто = сгенерировать/переиспользовать
     [switch]$AutoStart
 )
 
@@ -408,16 +407,6 @@ function Invoke-Install {
     }
     Write-Host "Туннель: адрес $tunAddr, подсеть пира $vpnNet"
 
-    # --- ключ URL-тумблера: переиспользуем существующий, иначе генерируем ---
-    $oldKey = (Invoke-Telnet "cat /var/config/awg/toggle.key 2>/dev/null" 20).Trim()
-    if ($oldKey -match '^[0-9a-fA-F]{8,32}$') {
-        $ToggleKey = $oldKey
-        Write-Host "Ключ тумблера на роутере уже есть — сохраняю его"
-    } elseif (-not $ToggleKey) {
-        $ToggleKey = -join ((1..16) | ForEach-Object { '{0:x}' -f (Get-Random -Maximum 16) })
-        Write-Host "Ключ тумблера сгенерирован: $ToggleKey"
-    }
-
     # --- заливка на роутер ---
     # staging: TFTP-сервер отдаёт файлы из плоской папки (имя на роутере = имя файла)
     $Stage = Join-Path $Root '.tftp'
@@ -425,15 +414,14 @@ function Invoke-Install {
     New-Item -ItemType Directory -Path $Stage | Out-Null
 
     # tun_addr: адрес + подсеть (route.sh читает его)
-    $tunAddrFile = Join-Path $Stage 'tun_addr'
+    $tunAddrFile = Join-Path $Root 'tun_addr.gen'
     [System.IO.File]::WriteAllText($tunAddrFile, "TUN_ADDR=$tunAddr`nVPN_NET=$vpnNet`n", (New-Object System.Text.UTF8Encoding($false)))
-    $toggleKeyFile = Join-Path $Root 'toggle.key.gen'
-    [System.IO.File]::WriteAllText($toggleKeyFile, "$ToggleKey`n", (New-Object System.Text.UTF8Encoding($false)))
 
     $uploadList = @(
         @{ L = (Join-Path $BinDir 'tun.ko'); R = 'tun.ko' },
         @{ L = (Join-Path $BinDir 'awg'); R = 'awg' },
         @{ L = (Join-Path $BinDir 'awgctl'); R = 'awgctl' },
+        @{ L = (Join-Path $BinDir 'toggle88'); R = 'toggle88' },
         @{ L = $confPath; R = 'awg0.conf' },
         @{ L = (Join-Path $ScriptDir 'route.sh'); R = 'route.sh' },
         @{ L = (Join-Path $ScriptDir 'start_awg.sh'); R = 'start_awg.sh' },
@@ -442,22 +430,27 @@ function Invoke-Install {
         @{ L = (Join-Path $ScriptDir 'watchdog.sh'); R = 'watchdog.sh' },
         @{ L = (Join-Path $ScriptDir 'split_reload.sh'); R = 'split_reload.sh' },
         @{ L = (Join-Path $ScriptDir 'ru_update.sh'); R = 'ru_update.sh' },
-        @{ L = $ruFile; R = 'ru_ips.txt' },
-        @{ L = $toggleKeyFile; R = 'toggle.key' }
+        @{ L = $ruFile; R = 'ru_ips.txt' }
     )
-    # опциональные файлы (если собраны/созданы)
-    $opt = @(
-        @{ L = (Join-Path $BinDir 'toggle88'); R = 'toggle88' },
-        @{ L = (Join-Path $Root 'custom_ru.txt'); R = 'custom_ru.txt' }
-    )
-    foreach ($o in $opt) { if (Test-Path $o.L) { $uploadList += $o } }
+    if (Test-Path (Join-Path $Root 'custom_ru.txt')) {
+        $uploadList += @{ L = (Join-Path $Root 'custom_ru.txt'); R = 'custom_ru.txt' }
+    }
     foreach ($u in $uploadList) { Copy-Item $u.L (Join-Path $Stage $u.R) -Force }
 
     $PCIP = Get-LocalIP
+    # TFTP слушает UDP 69 — если его занял другой сервер, роутер получит ЧУЖИЕ файлы
+    $p69 = Get-NetUDPEndpoint -LocalPort 69 -ErrorAction SilentlyContinue
+    if ($p69) {
+        $owner = (Get-Process -Id $p69[0].OwningProcess -ErrorAction SilentlyContinue).ProcessName
+        throw "UDP-порт 69 уже занят (процесс: $owner). Завершите его — иначе роутер скачает чужие файлы."
+    }
     Write-Host "TFTP-сервер: $PCIP`:69, docroot: $Stage"
     Start-TftpServer -DocRoot $Stage
     Start-Sleep -Seconds 3
     if ($script:TftpJob.State -ne 'Running') { throw "TFTP-сервер не запустился (вероятно, порт 69 занят)" }
+    if (-not (Get-NetUDPEndpoint -LocalPort 69 -ErrorAction SilentlyContinue)) {
+        throw "TFTP-сервер не слушает :69 (вероятно, заблокировал файрвол)"
+    }
 
     try {
         foreach ($u in $uploadList) {
@@ -466,7 +459,7 @@ function Invoke-Install {
     } finally {
         Stop-TftpServer
         Remove-Item $Stage -Recurse -Force -ErrorAction SilentlyContinue
-        Remove-Item $toggleKeyFile -Force -ErrorAction SilentlyContinue
+        Remove-Item $tunAddrFile -Force -ErrorAction SilentlyContinue
     }
 
     Invoke-Telnet "cd /var/config/awg && chmod +x *.sh awg awgctl toggle88 2>/dev/null" 30 | ForEach-Object { }
@@ -478,15 +471,13 @@ function Invoke-Install {
     if ($hs) { Write-Host "`nhandshake: $($hs -join ' ')" }
     $addr = Invoke-Telnet "ifconfig awg0 2>&1 | grep -c 'inet addr'" 20
 
-    # --- тумблер на :88 (если бинарь на месте) ---
-    if (Test-Path (Join-Path $BinDir 'toggle88')) {
-        Invoke-Telnet "/var/config/awg/toggle88 >/dev/null 2>&1 & sleep 1; pidof toggle88 >/dev/null && echo toggle-running || echo toggle-dead" 30 | Out-Null
-        Write-Host ""
-        Write-Host "URL-тумблер (работает из любого браузера в вашей сети, в т.ч. с MacBook):"
-        Write-Host "  ВКЛ:     http://$RouterIP`:88/cgi-bin/turn?turn=1&k=$ToggleKey"
-        Write-Host "  ВЫКЛ:    http://$RouterIP`:88/cgi-bin/turn?turn=0&k=$ToggleKey"
-        Write-Host "  СТАТУС:  http://$RouterIP`:88/cgi-bin/turn?turn=s&k=$ToggleKey"
-    }
+    # --- тумблер на :88 ---
+    Invoke-Telnet "/var/config/awg/toggle88 >/dev/null 2>&1 & sleep 1; pidof toggle88 >/dev/null && echo toggle-running || echo toggle-dead" 30 | Out-Null
+    Write-Host ""
+    Write-Host "URL-тумблер (любой браузер в вашей сети, в т.ч. MacBook):"
+    Write-Host "  ВКЛ:     http://$RouterIP`:88/1"
+    Write-Host "  ВЫКЛ:    http://$RouterIP`:88/0"
+    Write-Host "  СТАТУС:  http://$RouterIP`:88/s"
 
     if ($addr -gt 0) {
         if ($AutoStart) {
